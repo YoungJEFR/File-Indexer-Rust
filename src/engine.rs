@@ -229,11 +229,24 @@ impl Engine {
                 continue;
             }
             let directory = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-            if directory || self.watched.contains(&path) || self.pending.denied.contains_key(&path)
-            {
-                if !modify || !directory || !self.watched.contains(&path) {
-                    self.pending.rescan(path.clone());
+            let watched = self.watched.contains(&path);
+            if watched && !modify {
+                // A delete and recreation can share the same path but have different watches.
+                let old: Vec<_> = self
+                    .watched
+                    .iter()
+                    .filter(|p| p.starts_with(&path))
+                    .cloned()
+                    .collect();
+                for child in old {
+                    let _ = self.watcher.unwatch(&child);
+                    self.watched.remove(&child);
                 }
+            }
+            if (directory || watched || self.pending.denied.contains_key(&path))
+                && (!modify || !directory || !watched || self.pending.denied.contains_key(&path))
+            {
+                self.pending.rescan(path.clone());
             }
             if markdown(&path) {
                 self.pending.changed(path, modify, Instant::now());
@@ -295,8 +308,14 @@ impl Engine {
 
     pub fn run(&mut self, rx: mpsc::Receiver<Message>) -> io::Result<()> {
         let mut next_check = Instant::now();
+        // ReadDirectoryChangesW can lose a batch without notify emitting a rescan event.
+        let mut next_sweep = Instant::now() + Duration::from_secs(60);
         loop {
             let now = Instant::now();
+            if cfg!(windows) && now >= next_sweep {
+                self.pending.rescan(self.root.clone());
+                next_sweep = now + Duration::from_secs(60);
+            }
             if now >= next_check {
                 self.check_root()?;
                 next_check = now + Duration::from_millis(500);
@@ -322,6 +341,9 @@ impl Engine {
                     }
                 }
             }
+            if stop {
+                self.pending.rescan(self.root.clone());
+            }
             self.process(stop)?;
             if stop {
                 return Ok(());
@@ -329,3 +351,6 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
