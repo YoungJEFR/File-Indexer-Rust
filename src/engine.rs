@@ -312,13 +312,16 @@ impl Engine {
         let mut next_sweep = Instant::now() + Duration::from_secs(60);
         loop {
             let now = Instant::now();
-            if cfg!(windows) && now >= next_sweep {
-                self.pending.rescan(self.root.clone());
-                next_sweep = now + Duration::from_secs(60);
-            }
             if now >= next_check {
                 self.check_root()?;
                 next_check = now + Duration::from_millis(500);
+            }
+            if cfg!(windows) && now >= next_sweep {
+                for path in std::mem::take(&mut self.watched) {
+                    let _ = self.watcher.unwatch(&path);
+                }
+                self.pending.rescan(self.root.clone());
+                next_sweep = now + Duration::from_secs(60);
             }
             let wait = self
                 .pending
